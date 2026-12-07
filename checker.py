@@ -61,13 +61,11 @@ def download_configs():
     configs = []
     for source_url in SOURCE_URLS:
         try:
-            # يلا كان رابط http أو https
             if source_url.startswith("http://") or source_url.startswith("https://"):
                 print(f"Downloading: {source_url}", flush=True)
                 response = requests.get(source_url, timeout=20)
                 response.raise_for_status()
                 configs.extend([line.strip() for line in response.text.splitlines() if line.strip()])
-            # يلا كان ملف محلي (بحال sub.txt)
             else:
                 print(f"Reading local file: {source_url}", flush=True)
                 with open(source_url, "r", encoding="utf-8") as f:
@@ -131,7 +129,6 @@ def make_xray_config(config, local_port):
             "host": config.get("host") or config.get("sni"),
             "heartbeatPeriod": 10 # ✅ إضافة heartbeat باش يبقى الاتصال ثابت
         }
-        # ✅ إجبار ALPN على http/1.1 فـ حال WebSocket + TLS
         if stream_settings["security"] == "tls":
             if "tlsSettings" not in stream_settings: stream_settings["tlsSettings"] = {}
             stream_settings["tlsSettings"]["alpn"] = ["http/1.1"]
@@ -152,13 +149,12 @@ def make_xray_config(config, local_port):
     return {"log": {"loglevel": "error"}, "inbounds": [{"listen": "127.0.0.1", "port": local_port, "protocol": "http", "settings": {}}], "outbounds": [outbound]}
 
 def test_config(index, config):
-    # ✅ إدارة منافذ عشوائية باش نتفاداو التعارض بين الثريدات
     local_port = random.randint(20000, 60000)
     config_file, log_file, process = None, None, None
     
     try:
         xray_config = make_xray_config(config, local_port)
-        if not xray_config: return {"ok": False, "reason": "make_failed"}
+        if not xray_config: return {"ok": False, "reason": "make_failed", "line": config.get("original")}
 
         with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
             json.dump(xray_config, f)
@@ -178,22 +174,22 @@ def test_config(index, config):
             except OSError: time.sleep(0.1)
 
         if not started: 
-            # ✅ قراءة اللوغ باش نعرفو علاش طاح
             err_details = "unknown"
             if os.path.exists(log_file):
                 with open(log_file, "r") as lf:
                     err_details = lf.read().strip().split('\n')[-1][:100] 
-            return {"ok": False, "reason": f"xray_died: {err_details}"}
+            return {"ok": False, "reason": f"xray_died: {err_details}", "line": config.get("original")}
 
         proxies = {"http": f"http://127.0.0.1:{local_port}", "https": f"http://127.0.0.1:{local_port}"}
         latency, err = test_once(proxies)
         
         if latency is not None and latency <= MAX_LATENCY_MS:
             return {"ok": True, "latency": latency, "line": config["original"], "server": config["server"]}
-        return {"ok": False, "reason": err, "server": config["server"]}
+        
+        return {"ok": False, "reason": err, "server": config.get("server"), "line": config.get("original")}
 
     except Exception as e:
-        return {"ok": False, "reason": str(type(e).__name__), "server": config["server"]}
+        return {"ok": False, "reason": str(type(e).__name__), "server": config.get("server"), "line": config.get("original")}
     finally:
         if process:
             try: process.terminate(); process.wait(timeout=0.5)
@@ -208,14 +204,28 @@ def test_config(index, config):
 def main():
     print("Downloading configs...", flush=True)
     lines = download_configs()
-    configs = [c for c in (parse_config(l) for l in lines) if c]
+    
+    # ✅ قراءة الروابط الفاشلة سابقاً لتجنب تجربتها مرة أخرى
+    failed_file = "failed_configs.txt"
+    failed_configs = set()
+    if os.path.exists(failed_file):
+        with open(failed_file, "r", encoding="utf-8") as f:
+            failed_configs = set(line.strip() for line in f if line.strip())
+            
+    raw_configs = [c for c in (parse_config(l) for l in lines) if c]
+    # تصفية الروابط
+    configs = [c for c in raw_configs if c["original"] not in failed_configs]
+    
     total = len(configs)
-    print(f"\n✅ Total configs to test: {total}\n", flush=True)
+    print(f"\n✅ Total new configs to test: {total} (Filtered out {len(raw_configs) - total} previously failed)\n", flush=True)
 
-    if not configs: return
+    if not configs: 
+        print("No new configs to test. All configs are either working or blacklisted.")
+        return
 
     tasks = list(enumerate(configs, start=1))
     results = []
+    new_failures = [] # ✅ لحفظ الروابط التي ستفشل في هذه الجولة
     completed = 0
     working_count = 0
 
@@ -238,6 +248,8 @@ def main():
                         print(f"[ONLINE] {res['latency']}ms | {res['server']}", flush=True)
                     else:
                         print(f"[FAILED] {res.get('server')} | {res.get('reason')}", flush=True)
+                        if res.get("line"):
+                            new_failures.append(res["line"]) # ✅ إضافة الرابط للفاشلين
                 except Exception as e: 
                     pass
                 
@@ -252,6 +264,13 @@ def main():
     with open("working.txt", "w", encoding="utf-8") as f:
         for r in results:
             f.write(r["line"] + "\n")
+
+    # ✅ حفظ الروابط الفاشلة في الملف
+    if new_failures:
+        with open(failed_file, "a", encoding="utf-8") as f:
+            for line in new_failures:
+                f.write(line + "\n")
+        print(f"\n⚠️ Saved {len(new_failures)} failed configs to {failed_file}", flush=True)
 
     print(f"\n✅ Done! Saved {len(results)} working configs to working.txt", flush=True)
 
