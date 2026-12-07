@@ -76,16 +76,16 @@ jobs:
           echo "First configs:"
           head -n 10 working_configs.txt
 
-      # هادي مهمة باش يترفع sub.txt مع working_configs.txt
+      # ✅ هادي مهمة باش يترفع sub.txt مع working_configs.txt و failed_configs.txt
       - name: Update repository
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add working_configs.txt sub.txt
+          git add working_configs.txt sub.txt failed_configs.txt
           if git diff --cached --quiet; then
             echo "No changes to commit"
           else
-            git commit -m "Update working configs and sub.txt"
+            git commit -m "Update working configs, sub.txt, and failed configs"
             git push
           fi
 
