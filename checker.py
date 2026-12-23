@@ -261,7 +261,7 @@ def main():
 
     results.sort(key=lambda x: x["latency"])
 
-    with open("working.txt", "w", encoding="utf-8") as f:
+    with open("working_configs.txt", "w", encoding="utf-8") as f:
         for r in results:
             f.write(r["line"] + "\n")
 
